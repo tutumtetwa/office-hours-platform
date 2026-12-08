@@ -115,17 +115,7 @@ const RegisterPage = () => {
               />
             </div>
 
-            <div className="form-group" style={{ marginBottom: '1rem' }}>
-              <label style={{ fontSize: '0.875rem', fontWeight: 500, marginBottom: '0.5rem', display: 'block' }}>Role</label>
-              <select
-                className="form-input"
-                value={formData.role}
-                onChange={(e) => setFormData({ ...formData, role: e.target.value })}
-              >
-                <option value="student">Student</option>
-                <option value="instructor">Instructor</option>
-              </select>
-            </div>
+            {/* Sign-up creates student accounts; instructors are added by an administrator */}
 
             <div className="form-group" style={{ marginBottom: '1rem' }}>
               <label style={{ fontSize: '0.875rem', fontWeight: 500, marginBottom: '0.5rem', display: 'block' }}>Password</label>

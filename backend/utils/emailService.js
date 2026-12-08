@@ -1,3 +1,4 @@
+const { escapeDeep } = require('./safe');
 const nodemailer = require('nodemailer');
 const { format } = require('date-fns');
 
@@ -198,7 +199,7 @@ async function sendEmail(to, template, data) {
   }
 
   try {
-    const emailContent = templates[template](...data);
+    const emailContent = templates[template](...escapeDeep(data));   // user-provided text is escaped
     const info = await transporter.sendMail({
       from: `"${APP_NAME}" <noreply@officehours.edu>`,
       to: to,

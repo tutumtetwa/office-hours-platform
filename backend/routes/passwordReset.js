@@ -187,7 +187,15 @@ router.post('/verify-code', async (req, res) => {
     );
 
     if (resetResult.rows.length === 0) {
-      return res.status(400).json({ error: 'Invalid or expired code' });
+      // Count wrong guesses per reset request; after 5 the request is dead, so a 6-digit code can't be brute-forced
+      const bump = await pool.query(
+        `UPDATE password_resets SET attempts = COALESCE(attempts, 0) + 1,
+           expires_at = CASE WHEN COALESCE(attempts, 0) + 1 >= 5 THEN NOW() ELSE expires_at END
+         WHERE temp_token = $1 RETURNING attempts`,
+        [temp_token]
+      );
+      const left = bump.rows[0] ? Math.max(0, 5 - bump.rows[0].attempts) : 0;
+      return res.status(400).json({ error: left ? 'Invalid or expired code' : 'Too many wrong codes. Request a new one.' });
     }
 
     // Generate reset token for password change

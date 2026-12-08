@@ -30,7 +30,7 @@ app.use(cors({
 // Rate limiting — general API
 const limiter = rateLimit({
   windowMs: 15 * 60 * 1000,
-  max: 100,
+  max: process.env.NODE_ENV === 'test' ? 100000 : 100,   // tests make many requests from one IP
   message: { error: 'Too many requests, please try again later.' }
 });
 app.use('/api/', limiter);
@@ -38,7 +38,7 @@ app.use('/api/', limiter);
 // Stricter rate limits for auth endpoints
 const authLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
-  max: 20,
+  max: process.env.NODE_ENV === 'test' ? 100000 : 20,
   message: { error: 'Too many attempts. Please wait 15 minutes and try again.' }
 });
 app.use('/api/auth/login', authLimiter);

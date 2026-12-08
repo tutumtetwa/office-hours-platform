@@ -3,6 +3,8 @@ const { v4: uuidv4 } = require('uuid');
 const { pool } = require('../models/database');
 const { authenticateToken, authorize } = require('../middleware/auth');
 const { Resend } = require('resend');
+const { h } = require('../utils/safe');
+const { isPast } = require('../utils/time');
 
 const router = express.Router();
 
@@ -145,9 +147,7 @@ router.post('/book', authenticateToken, authorize('student', 'admin'), async (re
     
     const slot = slotResult.rows[0];
     
-    // Check if slot is in the past
-    const slotDateTime = new Date(`${slot.date}T${slot.start_time}`);
-    if (slotDateTime <= new Date()) {
+    if (isPast(slot.date, slot.start_time)) {
       return res.status(400).json({ error: 'Cannot book past slots' });
     }
     
@@ -165,7 +165,7 @@ router.post('/book', authenticateToken, authorize('student', 'admin'), async (re
     const conflictResult = await pool.query(`
       SELECT id FROM appointments 
       WHERE student_id = $1 AND date = $2 AND status = 'scheduled'
-      AND ((start_time <= $3 AND end_time > $3) OR (start_time < $4 AND end_time >= $4) OR (start_time >= $3 AND end_time <= $4))
+      AND start_time < $4 AND end_time > $3          -- standard interval overlap
     `, [req.user.userId, slot.date, slot.start_time, slot.end_time]);
     
     if (conflictResult.rows.length > 0) {
@@ -173,10 +173,16 @@ router.post('/book', authenticateToken, authorize('student', 'admin'), async (re
     }
     
     const appointmentId = uuidv4();
-    await pool.query(
-      'INSERT INTO appointments (id, slot_id, student_id, instructor_id, date, start_time, end_time, meeting_type, location, topic, notes, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, NOW())',
-      [appointmentId, slot_id, req.user.userId, slot.instructor_id, slot.date, slot.start_time, slot.end_time, meeting_type, slot.location, topic, notes]
-    );
+    try {
+      await pool.query(
+        'INSERT INTO appointments (id, slot_id, student_id, instructor_id, date, start_time, end_time, meeting_type, location, topic, notes, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, NOW())',
+        [appointmentId, slot_id, req.user.userId, slot.instructor_id, slot.date, slot.start_time, slot.end_time, meeting_type, slot.location, topic, notes]
+      );
+    } catch (e) {
+      // Another student booked this slot between our check and the insert: the unique index caught it
+      if (e.code === '23505') return res.status(409).json({ error: 'Slot already booked' });
+      throw e;
+    }
     
     // Remove student from waitlist if they were on it
     await pool.query('DELETE FROM waitlist WHERE slot_id = $1 AND student_id = $2', [slot_id, req.user.userId]);
@@ -192,7 +198,7 @@ router.post('/book', authenticateToken, authorize('student', 'admin'), async (re
       slot.instructor_id,
       'new_booking',
       'New Appointment Booked',
-      `${student.first_name} ${student.last_name} booked an appointment with you on ${formattedDate} at ${slot.start_time}.`
+      `${h(student.first_name)} ${h(student.last_name)} booked an appointment with you on ${formattedDate} at ${slot.start_time}.`
     );
     
     // Notify student (in-app)
@@ -200,7 +206,7 @@ router.post('/book', authenticateToken, authorize('student', 'admin'), async (re
       req.user.userId,
       'booking_confirmed',
       'Booking Confirmed',
-      `Your appointment with ${slot.first_name} ${slot.last_name} on ${formattedDate} at ${slot.start_time} has been confirmed.`
+      `Your appointment with ${h(slot.first_name)} ${h(slot.last_name)} on ${formattedDate} at ${slot.start_time} has been confirmed.`
     );
     
     // EMAIL: Send confirmation to student
@@ -210,14 +216,14 @@ router.post('/book', authenticateToken, authorize('student', 'admin'), async (re
       `
         <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; padding: 20px;">
           <h2 style="color: #1e3a5f;">Appointment Confirmed!</h2>
-          <p>Hi ${student.first_name},</p>
+          <p>Hi ${h(student.first_name)},</p>
           <p>Your appointment has been successfully booked.</p>
           <div style="background: #f8f9fa; padding: 20px; border-radius: 8px; margin: 20px 0;">
             <p style="margin: 5px 0;"><strong>📅 Date:</strong> ${formattedDate}</p>
             <p style="margin: 5px 0;"><strong>🕐 Time:</strong> ${slot.start_time} - ${slot.end_time}</p>
-            <p style="margin: 5px 0;"><strong>👨‍🏫 Instructor:</strong> ${slot.first_name} ${slot.last_name}</p>
-            <p style="margin: 5px 0;"><strong>📍 Location:</strong> ${slot.location || 'TBD'}</p>
-            ${topic ? `<p style="margin: 5px 0;"><strong>📝 Topic:</strong> ${topic}</p>` : ''}
+            <p style="margin: 5px 0;"><strong>👨‍🏫 Instructor:</strong> ${h(slot.first_name)} ${h(slot.last_name)}</p>
+            <p style="margin: 5px 0;"><strong>📍 Location:</strong> ${h(slot.location || 'TBD')}</p>
+            ${topic ? `<p style="margin: 5px 0;"><strong>📝 Topic:</strong> ${h(topic)}</p>` : ''}
           </div>
           <p>Need to make changes? <a href="${process.env.FRONTEND_URL || 'https://officehourscs370.online'}/my-appointments">Manage your appointments</a></p>
           <hr style="margin: 20px 0; border: none; border-top: 1px solid #eee;">
@@ -233,15 +239,15 @@ router.post('/book', authenticateToken, authorize('student', 'admin'), async (re
       `
         <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; padding: 20px;">
           <h2 style="color: #1e3a5f;">New Appointment</h2>
-          <p>Hi ${slot.first_name},</p>
+          <p>Hi ${h(slot.first_name)},</p>
           <p>A student has booked an appointment with you.</p>
           <div style="background: #f8f9fa; padding: 20px; border-radius: 8px; margin: 20px 0;">
-            <p style="margin: 5px 0;"><strong>👤 Student:</strong> ${student.first_name} ${student.last_name}</p>
-            <p style="margin: 5px 0;"><strong>📧 Email:</strong> ${student.email}</p>
+            <p style="margin: 5px 0;"><strong>👤 Student:</strong> ${h(student.first_name)} ${h(student.last_name)}</p>
+            <p style="margin: 5px 0;"><strong>📧 Email:</strong> ${h(student.email)}</p>
             <p style="margin: 5px 0;"><strong>📅 Date:</strong> ${formattedDate}</p>
             <p style="margin: 5px 0;"><strong>🕐 Time:</strong> ${slot.start_time} - ${slot.end_time}</p>
-            <p style="margin: 5px 0;"><strong>📍 Location:</strong> ${slot.location || 'TBD'}</p>
-            ${topic ? `<p style="margin: 5px 0;"><strong>📝 Topic:</strong> ${topic}</p>` : ''}
+            <p style="margin: 5px 0;"><strong>📍 Location:</strong> ${h(slot.location || 'TBD')}</p>
+            ${topic ? `<p style="margin: 5px 0;"><strong>📝 Topic:</strong> ${h(topic)}</p>` : ''}
           </div>
           <p><a href="${process.env.FRONTEND_URL || 'https://officehourscs370.online'}/my-appointments">View all appointments</a></p>
           <hr style="margin: 20px 0; border: none; border-top: 1px solid #eee;">
@@ -301,7 +307,7 @@ router.post('/:id/cancel', authenticateToken, async (req, res) => {
         apt.instructor_id,
         'booking_cancelled',
         'Appointment Cancelled',
-        `${apt.student_first_name} ${apt.student_last_name} cancelled their appointment on ${formattedDate} at ${apt.start_time}.`
+        `${h(apt.student_first_name)} ${h(apt.student_last_name)} cancelled their appointment on ${formattedDate} at ${apt.start_time}.`
       );
       
       // EMAIL to instructor
@@ -311,13 +317,13 @@ router.post('/:id/cancel', authenticateToken, async (req, res) => {
         `
           <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; padding: 20px;">
             <h2 style="color: #dc3545;">Appointment Cancelled</h2>
-            <p>Hi ${apt.instructor_first_name},</p>
+            <p>Hi ${h(apt.instructor_first_name)},</p>
             <p>An appointment has been cancelled by the student.</p>
             <div style="background: #f8f9fa; padding: 20px; border-radius: 8px; margin: 20px 0;">
-              <p style="margin: 5px 0;"><strong>👤 Student:</strong> ${apt.student_first_name} ${apt.student_last_name}</p>
+              <p style="margin: 5px 0;"><strong>👤 Student:</strong> ${h(apt.student_first_name)} ${h(apt.student_last_name)}</p>
               <p style="margin: 5px 0;"><strong>📅 Date:</strong> ${formattedDate}</p>
               <p style="margin: 5px 0;"><strong>🕐 Time:</strong> ${apt.start_time} - ${apt.end_time}</p>
-              ${reason ? `<p style="margin: 5px 0;"><strong>📝 Reason:</strong> ${reason}</p>` : ''}
+              ${reason ? `<p style="margin: 5px 0;"><strong>📝 Reason:</strong> ${h(reason)}</p>` : ''}
             </div>
             <p>This time slot is now available for other students to book.</p>
             <hr style="margin: 20px 0; border: none; border-top: 1px solid #eee;">
@@ -330,7 +336,7 @@ router.post('/:id/cancel', authenticateToken, async (req, res) => {
         apt.student_id,
         'booking_cancelled',
         'Appointment Cancelled',
-        `${apt.instructor_first_name} ${apt.instructor_last_name} cancelled your appointment on ${formattedDate} at ${apt.start_time}.`
+        `${h(apt.instructor_first_name)} ${h(apt.instructor_last_name)} cancelled your appointment on ${formattedDate} at ${apt.start_time}.`
       );
       
       // EMAIL to student
@@ -340,13 +346,13 @@ router.post('/:id/cancel', authenticateToken, async (req, res) => {
         `
           <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; padding: 20px;">
             <h2 style="color: #dc3545;">Appointment Cancelled</h2>
-            <p>Hi ${apt.student_first_name},</p>
+            <p>Hi ${h(apt.student_first_name)},</p>
             <p>Your appointment has been cancelled by the instructor.</p>
             <div style="background: #f8f9fa; padding: 20px; border-radius: 8px; margin: 20px 0;">
-              <p style="margin: 5px 0;"><strong>👨‍🏫 Instructor:</strong> ${apt.instructor_first_name} ${apt.instructor_last_name}</p>
+              <p style="margin: 5px 0;"><strong>👨‍🏫 Instructor:</strong> ${h(apt.instructor_first_name)} ${h(apt.instructor_last_name)}</p>
               <p style="margin: 5px 0;"><strong>📅 Date:</strong> ${formattedDate}</p>
               <p style="margin: 5px 0;"><strong>🕐 Time:</strong> ${apt.start_time} - ${apt.end_time}</p>
-              ${reason ? `<p style="margin: 5px 0;"><strong>📝 Reason:</strong> ${reason}</p>` : ''}
+              ${reason ? `<p style="margin: 5px 0;"><strong>📝 Reason:</strong> ${h(reason)}</p>` : ''}
             </div>
             <p><a href="${process.env.FRONTEND_URL || 'https://officehourscs370.online'}/book">Book another appointment</a></p>
             <hr style="margin: 20px 0; border: none; border-top: 1px solid #eee;">
@@ -385,8 +391,8 @@ router.post('/:id/complete', authenticateToken, authorize('instructor', 'admin')
     }
     
     const own = req.user.role === 'admin'
-      ? await pool.query('UPDATE appointments SET status = $1, updated_at = NOW() WHERE id = $2', [status, req.params.id])
-      : await pool.query('UPDATE appointments SET status = $1, updated_at = NOW() WHERE id = $2 AND instructor_id = $3', [status, req.params.id, req.user.userId]);
+      ? await pool.query("UPDATE appointments SET status = $1, updated_at = NOW() WHERE id = $2 AND status = 'scheduled'", [status, req.params.id])
+      : await pool.query("UPDATE appointments SET status = $1, updated_at = NOW() WHERE id = $2 AND instructor_id = $3 AND status = 'scheduled'", [status, req.params.id, req.user.userId]);
     if (own.rowCount === 0) {
       return res.status(404).json({ error: 'Appointment not found' });
     }

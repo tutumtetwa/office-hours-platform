@@ -154,9 +154,12 @@ router.post('/register', async (req, res) => {
       return res.status(400).json({ error: 'Email already registered' });
     }
 
-    const validRoles = ['student', 'instructor'];
+    // Self-registration creates students only. Instructors are created by an admin, otherwise anyone
+    // could sign up as an "instructor", post fake office hours and collect student bookings.
+    // (Set ALLOW_INSTRUCTOR_SIGNUP=true to re-enable instructor sign-up, e.g. for a class demo.)
+    const validRoles = process.env.ALLOW_INSTRUCTOR_SIGNUP === 'true' ? ['student', 'instructor'] : ['student'];
     if (!validRoles.includes(role)) {
-      return res.status(400).json({ error: 'Invalid role' });
+      return res.status(403).json({ error: 'Instructor accounts are created by an administrator' });
     }
 
     const salt = await bcrypt.genSalt(12);

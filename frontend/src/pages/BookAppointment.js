@@ -8,6 +8,7 @@ const BookAppointment = () => {
   const [instructors, setInstructors] = useState([]);
   const [slots, setSlots] = useState([]);
   const [selectedInstructor, setSelectedInstructor] = useState('');
+  const [selectedDate, setSelectedDate] = useState('');   // '' = show every day
   const [loading, setLoading] = useState(true);
   const [bookingSlot, setBookingSlot] = useState(null);
   const [waitlistSlot, setWaitlistSlot] = useState(null);
@@ -88,6 +89,11 @@ const BookAppointment = () => {
   }, {});
 
   const sortedDates = Object.keys(groupedSlots).sort();
+  // Default to the first day that has slots, so the page isn't a wall of every upcoming day
+  const activeDate = selectedDate === 'all' ? '' : (selectedDate && groupedSlots[selectedDate] ? selectedDate : sortedDates[0] || '');
+  const visibleDates = activeDate ? [activeDate] : sortedDates;
+  const openCount = (date) => groupedSlots[date].filter(s => !s.is_booked).length;
+  const chipLabel = (date) => parseLocalDate(date).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' });
 
   const getInstructorSlots = (dateSlots) => {
     const byInstructor = {};
@@ -124,6 +130,26 @@ const BookAppointment = () => {
           </div>
         </Card>
 
+        {sortedDates.length > 0 && (
+          <div role="tablist" aria-label="Choose a day" style={{ display: 'flex', gap: '0.5rem', overflowX: 'auto', paddingBottom: '0.5rem', marginBottom: '1rem' }}>
+            {sortedDates.map(date => (
+              <button key={date} role="tab" aria-selected={activeDate === date} onClick={() => setSelectedDate(date)}
+                className="btn" style={{ flex: '0 0 auto', flexDirection: 'column', gap: 0, padding: '0.5rem 0.9rem', borderRadius: '10px',
+                  border: activeDate === date ? '2px solid var(--color-primary)' : '1px solid var(--border-color)',
+                  background: activeDate === date ? 'var(--color-primary)' : 'var(--color-surface)',
+                  color: activeDate === date ? 'var(--color-text-inverse)' : 'var(--color-text)' }}>
+                <span style={{ fontWeight: 600 }}>{chipLabel(date)}</span>
+                <span style={{ fontSize: '0.75rem', opacity: 0.8 }}>{openCount(date)} open</span>
+              </button>
+            ))}
+            <button role="tab" aria-selected={!activeDate} onClick={() => setSelectedDate('all')} className="btn"
+              style={{ flex: '0 0 auto', borderRadius: '10px', border: !activeDate ? '2px solid var(--color-primary)' : '1px solid var(--border-color)',
+                background: !activeDate ? 'var(--color-primary)' : 'var(--color-surface)', color: !activeDate ? 'var(--color-text-inverse)' : 'var(--color-text)' }}>
+              All days
+            </button>
+          </div>
+        )}
+
         {/* Legend */}
         <div style={{ display: 'flex', gap: '1.5rem', marginBottom: '1rem', flexWrap: 'wrap', fontSize: '0.85rem' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
@@ -150,7 +176,7 @@ const BookAppointment = () => {
           </Card>
         ) : (
           <div style={{ display: 'flex', flexDirection: 'column', gap: '1.5rem' }}>
-            {sortedDates.map(date => (
+            {visibleDates.map(date => (
               <Card key={date}>
                 <h3 style={{ marginBottom: '1rem', color: 'var(--color-text)', borderBottom: '2px solid var(--color-accent)', paddingBottom: '0.5rem' }}>
                   {formatDate(date)}
@@ -166,8 +192,10 @@ const BookAppointment = () => {
 
                     <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.75rem' }}>
                       {instSlots.map(slot => (
-                        <div key={slot.id}
-                          style={{
+                        <button type="button" key={slot.id}
+                          disabled={slot.is_my_booking}
+                          aria-label={`${formatTime(slot.start_time)} to ${formatTime(slot.end_time)} with ${instructor.first_name} ${instructor.last_name}: ${slot.is_my_booking ? 'your booking' : slot.is_booked ? 'booked, join waitlist' : 'available, book now'}`}
+                          style={{ font: 'inherit',
                             padding: '0.75rem 1rem', borderRadius: '8px', minWidth: '150px', textAlign: 'center',
                             border: slot.is_my_booking ? '2px solid var(--color-success)' : slot.is_booked ? '1px solid var(--border-color)' : '2px solid var(--color-accent)',
                             background: slot.is_my_booking ? 'var(--color-success-bg)' : slot.is_booked ? 'var(--color-surface-hover)' : 'var(--color-warning-bg)',
@@ -199,7 +227,7 @@ const BookAppointment = () => {
                              slot.is_booked ? <><Users size={12} /> Join Waitlist</> :
                              'Book Now'}
                           </div>
-                        </div>
+                        </button>
                       ))}
                     </div>
                   </div>

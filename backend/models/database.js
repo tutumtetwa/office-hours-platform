@@ -8,7 +8,8 @@ types.setTypeParser(1082, val => val);
 
 const pool = new Pool({
   connectionString: process.env.DATABASE_URL,
-  ssl: process.env.DATABASE_URL ? { rejectUnauthorized: false } : false
+  // Hosted Postgres (Neon) needs SSL; a local database does not
+  ssl: process.env.DATABASE_URL && !/\/\/([^@/]*@)?(localhost|127\.0\.0\.1)[:/]/.test(process.env.DATABASE_URL) ? { rejectUnauthorized: false } : false
 });
 
 // Simple query wrapper
@@ -243,6 +244,28 @@ async function initializeDatabase() {
       )
     `);
 
+    // Integrity rules the routes rely on. The partial unique index is what actually prevents
+    // double-booking: two concurrent bookings of one slot can't both pass a check-then-insert.
+    await pool.query('ALTER TABLE password_resets ADD COLUMN IF NOT EXISTS attempts INTEGER DEFAULT 0');
+
+    // Remove duplicate slots (same instructor, date and start) that have no bookings, so the
+    // unique index below can be created. Older seeding could race across server instances.
+    await pool.query(`
+      DELETE FROM availability_slots a USING availability_slots b
+      WHERE a.instructor_id = b.instructor_id AND a.date = b.date AND a.start_time = b.start_time
+        AND a.id > b.id
+        AND NOT EXISTS (SELECT 1 FROM appointments x WHERE x.slot_id = a.id)
+    `);
+    for (const sql of [
+      "CREATE UNIQUE INDEX IF NOT EXISTS ux_appointments_one_active_per_slot ON appointments (slot_id) WHERE status = 'scheduled'",
+      'CREATE UNIQUE INDEX IF NOT EXISTS ux_waitlist_slot_student ON waitlist (slot_id, student_id)',
+      'CREATE UNIQUE INDEX IF NOT EXISTS ux_slots_instructor_start ON availability_slots (instructor_id, date, start_time)',
+      'CREATE INDEX IF NOT EXISTS ix_appointments_student_date ON appointments (student_id, date)',
+      'CREATE INDEX IF NOT EXISTS ix_slots_date ON availability_slots (date, start_time)',
+    ]) {
+      try { await pool.query(sql); } catch (e) { console.error('Index not created (existing duplicates?):', e.message); }
+    }
+
     // Create demo users if they don't exist
     await createDemoUsers();
     
@@ -305,7 +328,7 @@ async function createDemoUsers() {
           );
           if (slotExists.rows.length === 0) {
             await pool.query(
-              'INSERT INTO availability_slots (id, instructor_id, date, start_time, end_time, location, meeting_type) VALUES ($1, $2, $3, $4, $5, $6, $7)',
+              'INSERT INTO availability_slots (id, instructor_id, date, start_time, end_time, location, meeting_type) VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT DO NOTHING',
               [uuidv4(), instructor.id, dateStr, start, end, 'Room 301', 'either']
             );
           }
