@@ -156,6 +156,9 @@ const LoginPage = () => {
               Sign up
             </Link>
           </p>
+          <p style={{ marginTop: '.75rem', textAlign: 'center', fontSize: '0.8rem', color: 'var(--color-text-secondary)' }}>
+            <Link to="/privacy" style={{ color: 'inherit' }}>Privacy</Link> · <Link to="/terms" style={{ color: 'inherit' }}>Terms</Link>
+          </p>
 
           {/* Demo credentials */}
           <div style={{

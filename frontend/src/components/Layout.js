@@ -272,6 +272,10 @@ const Layout = ({ children }) => {
           </span>
           <span style={{ opacity: 0.4 }}>·</span>
           <span>{new Date().getFullYear()}</span>
+          <span style={{ opacity: 0.4 }}>·</span>
+          <Link to="/privacy" style={{ color: 'inherit' }}>Privacy</Link>
+          <span style={{ opacity: 0.4 }}>·</span>
+          <Link to="/terms" style={{ color: 'inherit' }}>Terms</Link>
         </footer>
       </main>
     </div>

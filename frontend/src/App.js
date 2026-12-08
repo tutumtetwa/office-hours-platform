@@ -1,5 +1,5 @@
 import React from 'react';
-import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
+import { BrowserRouter, Routes, Route, Navigate, useLocation } from 'react-router-dom';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { ThemeProvider } from './context/ThemeContext';
 
@@ -20,6 +20,8 @@ import ForgotPassword from './pages/ForgotPassword';
 import VerifyEmailPage from './pages/VerifyEmailPage';
 import SetupPasswordPage from './pages/SetupPasswordPage';
 import PresentationPage from './pages/PresentationPage';
+import LegalPage from './pages/LegalPage';
+import NotFound from './pages/NotFound';
 
 // Components
 import Layout from './components/Layout';
@@ -80,7 +82,17 @@ const PublicRoute = ({ children }) => {
   return children;
 };
 
+// Keep <link rel="canonical"> pointing at the current page, not always the home page
+function useCanonical() {
+  const { pathname } = useLocation();
+  React.useEffect(() => {
+    const link = document.querySelector('link[rel="canonical"]');
+    if (link) link.href = 'https://officehours-web.vercel.app' + (pathname === '/' ? '/login' : pathname);
+  }, [pathname]);
+}
+
 function AppRoutes() {
+  useCanonical();
   return (
     <Routes>
       {/* Public Routes */}
@@ -92,6 +104,8 @@ function AppRoutes() {
       } />
 
       <Route path="/slides" element={<PresentationPage />} />
+      <Route path="/privacy" element={<LegalPage kind="privacy" />} />
+      <Route path="/terms" element={<LegalPage kind="terms" />} />
       <Route path="/forgot-password" element={<ForgotPassword />} />
       <Route path="/verify-email" element={
         <PublicRoute><VerifyEmailPage /></PublicRoute>
@@ -154,7 +168,7 @@ function AppRoutes() {
 
       {/* Redirects */}
       <Route path="/" element={<Navigate to="/dashboard" replace />} />
-      <Route path="*" element={<Navigate to="/dashboard" replace />} />
+      <Route path="*" element={<NotFound />} />
     </Routes>
   );
 }
