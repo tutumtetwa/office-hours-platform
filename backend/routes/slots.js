@@ -2,6 +2,7 @@ const express = require('express');
 const { v4: uuidv4 } = require('uuid');
 const { pool } = require('../models/database');
 const { authenticateToken, authorize } = require('../middleware/auth');
+const { nowLocal, isPast, slotError } = require('../utils/time');
 
 const router = express.Router();
 
@@ -10,10 +11,8 @@ router.get('/', authenticateToken, async (req, res) => {
   try {
     const { date, instructor_id } = req.query;
     
-    // Get current date and time in UTC
-    const now = new Date();
-    const currentDate = now.toISOString().split('T')[0];
-    const currentTime = now.toTimeString().split(' ')[0].substring(0, 5); // HH:MM format
+    // "Now" in the school's time zone, the same clock the slots were entered in
+    const { date: currentDate, time: currentTime } = nowLocal();
     
     let query = `
       SELECT s.*, 
@@ -86,10 +85,8 @@ router.get('/instructors', authenticateToken, async (req, res) => {
 // Get my slots (instructor) - shows all future slots including today's past times for management
 router.get('/my-slots', authenticateToken, authorize('instructor', 'admin'), async (req, res) => {
   try {
-    const now = new Date();
-    const currentDate = now.toISOString().split('T')[0];
-    const currentTime = now.toTimeString().split(' ')[0].substring(0, 5);
-    
+    const { date: currentDate, time: currentTime } = nowLocal();
+
     const result = await pool.query(`
       SELECT s.*,
         CASE WHEN EXISTS (
@@ -111,14 +108,11 @@ router.post('/', authenticateToken, authorize('instructor', 'admin'), async (req
   try {
     const { date, start_time, end_time, location, meeting_type, notes } = req.body;
 
-    if (!date || !start_time || !end_time) {
-      return res.status(400).json({ error: 'Date, start time, and end time are required' });
+    const invalid = slotError({ date, start_time, end_time });
+    if (invalid) {
+      return res.status(400).json({ error: invalid });
     }
-
-    // Validate not in the past
-    const now = new Date();
-    const slotDateTime = new Date(`${date}T${start_time}`);
-    if (slotDateTime <= now) {
+    if (isPast(date, start_time)) {
       return res.status(400).json({ error: 'Cannot create slots in the past' });
     }
 
@@ -132,16 +126,20 @@ router.post('/', authenticateToken, authorize('instructor', 'admin'), async (req
     }
 
     const slotId = uuidv4();
-
-    await pool.query(
-      'INSERT INTO availability_slots (id, instructor_id, date, start_time, end_time, location, meeting_type, notes, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NOW())',
-      [slotId, req.user.userId, date, start_time, end_time, location || null, meeting_type || 'either', notes || null]
-    );
+    try {
+      await pool.query(
+        'INSERT INTO availability_slots (id, instructor_id, date, start_time, end_time, location, meeting_type, notes, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NOW())',
+        [slotId, req.user.userId, date, start_time, end_time, location || null, meeting_type || 'either', notes || null]
+      );
+    } catch (e) {
+      if (e.code === '23505') return res.status(409).json({ error: 'You already have an availability slot at this time' });
+      throw e;
+    }
 
     res.status(201).json({ message: 'Slot created', slot_id: slotId });
   } catch (error) {
     console.error('Create slot error:', error.message);
-    res.status(500).json({ error: 'Failed to create slot: ' + error.message });
+    res.status(500).json({ error: 'Failed to create slot' });   // never echo internal errors to the client
   }
 });
 
@@ -149,21 +147,25 @@ router.post('/', authenticateToken, authorize('instructor', 'admin'), async (req
 router.post('/bulk', authenticateToken, authorize('instructor', 'admin'), async (req, res) => {
   try {
     const { slots } = req.body;
-    let created = 0;
-    const now = new Date();
-    
-    for (const slot of slots) {
-      const slotDateTime = new Date(`${slot.date}T${slot.start_time}`);
-      if (slotDateTime > now) {
-        const slotId = uuidv4();
-        await pool.query(
-          'INSERT INTO availability_slots (id, instructor_id, date, start_time, end_time, location, meeting_type) VALUES ($1, $2, $3, $4, $5, $6, $7)',
-          [slotId, req.user.userId, slot.date, slot.start_time, slot.end_time, slot.location, slot.meeting_type || 'either']
-        );
-        created++;
-      }
+    if (!Array.isArray(slots) || slots.length === 0 || slots.length > 200) {
+      return res.status(400).json({ error: 'Send between 1 and 200 slots' });
     }
-    
+    for (const slot of slots) {
+      const invalid = slotError(slot || {});
+      if (invalid) return res.status(400).json({ error: invalid });
+    }
+
+    let created = 0;
+    for (const slot of slots) {
+      if (isPast(slot.date, slot.start_time)) continue;
+      // Duplicates (same instructor, date and start) are skipped by the unique index
+      const r = await pool.query(
+        'INSERT INTO availability_slots (id, instructor_id, date, start_time, end_time, location, meeting_type) VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT DO NOTHING',
+        [uuidv4(), req.user.userId, slot.date, slot.start_time, slot.end_time, slot.location || null, slot.meeting_type || 'either']
+      );
+      created += r.rowCount;
+    }
+
     res.status(201).json({ message: `${created} slots created`, slots_created: created });
   } catch (error) {
     console.error('Bulk create error:', error);
@@ -184,7 +186,12 @@ router.delete('/:id', authenticateToken, authorize('instructor', 'admin'), async
       return res.status(400).json({ error: 'Cannot delete slot with active appointments' });
     }
     
-    await pool.query('DELETE FROM availability_slots WHERE id = $1 AND instructor_id = $2', [req.params.id, req.user.userId]);
+    const del = req.user.role === 'admin'
+      ? await pool.query('DELETE FROM availability_slots WHERE id = $1', [req.params.id])
+      : await pool.query('DELETE FROM availability_slots WHERE id = $1 AND instructor_id = $2', [req.params.id, req.user.userId]);
+    if (del.rowCount === 0) {
+      return res.status(404).json({ error: 'Slot not found' });
+    }
     res.json({ message: 'Slot deleted' });
   } catch (error) {
     res.status(500).json({ error: 'Failed to delete slot' });

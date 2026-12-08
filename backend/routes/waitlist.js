@@ -3,6 +3,7 @@ const { v4: uuidv4 } = require('uuid');
 const { pool } = require('../models/database');
 const { authenticateToken, authorize } = require('../middleware/auth');
 const emailService = require('../utils/emailService');
+const { isPast } = require('../utils/time');
 
 const router = express.Router();
 
@@ -61,8 +62,7 @@ router.post('/join', authenticateToken, authorize('student', 'admin'), async (re
     const slot = slotResult.rows[0];
     
     // Check if slot is in the past
-    const slotDateTime = new Date(`${slot.date}T${slot.start_time}`);
-    if (slotDateTime <= new Date()) {
+    if (isPast(slot.date, slot.start_time)) {
       return res.status(400).json({ error: 'Cannot join waitlist for past slots' });
     }
     
@@ -90,7 +90,7 @@ router.post('/join', authenticateToken, authorize('student', 'admin'), async (re
     const hasConflict = await pool.query(`
       SELECT id FROM appointments 
       WHERE student_id = $1 AND date = $2 AND status = 'scheduled'
-      AND ((start_time <= $3 AND end_time > $3) OR (start_time < $4 AND end_time >= $4))
+      AND start_time < $4 AND end_time > $3
     `, [req.user.userId, slot.date, slot.start_time, slot.end_time]);
     
     if (hasConflict.rows.length > 0) {
@@ -106,10 +106,15 @@ router.post('/join', authenticateToken, authorize('student', 'admin'), async (re
     
     // Add to waitlist
     const waitlistId = uuidv4();
-    await pool.query(
-      'INSERT INTO waitlist (id, slot_id, student_id, position, created_at) VALUES ($1, $2, $3, $4, NOW())',
-      [waitlistId, slot_id, req.user.userId, position]
-    );
+    try {
+      await pool.query(
+        'INSERT INTO waitlist (id, slot_id, student_id, position, created_at) VALUES ($1, $2, $3, $4, NOW())',
+        [waitlistId, slot_id, req.user.userId, position]
+      );
+    } catch (e) {
+      if (e.code === '23505') return res.status(409).json({ error: 'You are already on the waitlist for this slot' });
+      throw e;
+    }
     
     // Get waitlist count
     const countResult = await pool.query(

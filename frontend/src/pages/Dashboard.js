@@ -1,4 +1,4 @@
-import { parseLocalDate } from '../utils/dateUtils';
+import { parseLocalDate, formatTime } from '../utils/dateUtils';
 import React, { useState, useEffect } from 'react';
 import { Link } from 'react-router-dom';
 import { Calendar, Clock, Users, ArrowRight, CheckCircle, XCircle } from 'lucide-react';
@@ -69,9 +69,15 @@ const Dashboard = () => {
     );
   }
 
-  const upcomingAppointments = appointments.filter(a => a.status === 'scheduled');
-  const today = new Date().toISOString().split('T')[0];
-  const todayAppointments = appointments.filter(a => a.date === today && a.status === 'scheduled');
+  // Local date/time (not UTC), so "today" and "upcoming" match the user's clock
+  const now = new Date();
+  const pad = (n) => String(n).padStart(2, '0');
+  const today = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+  const nowTime = `${pad(now.getHours())}:${pad(now.getMinutes())}`;
+  const isUpcoming = (a) => a.status === 'scheduled' && (a.date > today || (a.date === today && String(a.end_time).slice(0, 5) > nowTime));
+  const upcomingAppointments = appointments.filter(isUpcoming)
+    .sort((a, b) => (a.date + a.start_time).localeCompare(b.date + b.start_time));
+  const todayAppointments = upcomingAppointments.filter(a => a.date === today);
 
   const rowStyle = {
     display: 'flex', justifyContent: 'space-between', alignItems: 'center',
@@ -172,7 +178,7 @@ const Dashboard = () => {
                       : `${apt.instructor?.first_name} ${apt.instructor?.last_name}`}
                   </div>
                   <div style={{ fontSize: '0.875rem', color: 'var(--color-text-secondary)' }}>
-                    {parseLocalDate(apt.date).toLocaleDateString()} at {apt.start_time}
+                    {parseLocalDate(apt.date).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' })} · {formatTime(apt.start_time)}
                   </div>
                 </div>
               ))}

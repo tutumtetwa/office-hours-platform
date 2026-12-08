@@ -260,6 +260,7 @@ a:hover {
 
 /* Main Content Area */
 .main-content {
+  min-width: 0;   /* let wide children (day picker) scroll instead of widening the page */
   flex: 1;
   margin-left: 280px;
   min-height: 100vh;
@@ -406,6 +407,10 @@ a:hover {
 /* =====================================================
    BUTTONS
    ===================================================== */
+
+.btn-block {
+  width: 100%;
+}
 
 .btn {
   display: inline-flex;

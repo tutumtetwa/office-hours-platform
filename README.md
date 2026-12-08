@@ -2,7 +2,7 @@
 
 A full-stack web application for scheduling academic office hours appointments between students and instructors.
 
-🌐 **Live at [officehourscs370.online](https://officehourscs370.online)**  no installation required.
+🌐 **Live at [officehours-web.vercel.app](https://officehours-web.vercel.app)**, no installation required.
 
 ![Node.js](https://img.shields.io/badge/Node.js-18+-green)
 ![React](https://img.shields.io/badge/React-18-blue)
@@ -13,7 +13,7 @@ A full-stack web application for scheduling academic office hours appointments b
 
 ## Try It Now
 
-**[https://officehourscs370.online](https://officehourscs370.online)**
+**[https://officehours-web.vercel.app](https://officehours-web.vercel.app)**
 
 Use the demo accounts below to explore the student and instructor roles (admin access is private):
 
@@ -65,6 +65,29 @@ Or register your own account.
 - Comprehensive audit logging
 
 ---
+
+## Engineering notes
+
+- **No double-booking, guaranteed by the database.** Booking used to check "is this slot taken?" and then insert, so two
+  students clicking at the same moment could both get the slot. A partial unique index
+  (`appointments(slot_id) WHERE status = 'scheduled'`) now makes the database reject the second booking, and the API turns
+  that into a clean `409 Slot already booked`. A test inserts two active bookings for one slot and expects the rejection.
+- **One clock for "now".** Slots are entered in the school's local time but the server runs in UTC, so "is this slot in the
+  past?" was off by hours. All of those checks now go through `utils/time.js`, which uses `APP_TIMEZONE`
+  (default `America/Chicago`).
+- **No HTML injection in emails.** Names, topics and cancellation reasons are user input; they are HTML-escaped before they
+  are placed into any email.
+- **Validated input:** slot times (end after start), bulk creation capped at 200 slots, duplicate slots and duplicate
+  waitlist entries blocked by unique indexes, and internal errors never echoed to the client.
+
+## Tests
+
+```bash
+createdb officehours_test          # once, needs a local PostgreSQL
+cd backend && npm install && npm test
+```
+18 tests run against a real PostgreSQL database (CI starts one for every push): booking races, overlap rules,
+cancellation and re-booking, waitlist notifications, authorization, slot validation, time zones and email escaping.
 
 ## Technology Stack
 
@@ -174,8 +197,10 @@ REACT_APP_API_URL=http://localhost:3001/api
 
 ## Built by
 
-[Tutu](https://tutumtetwa.com) & Dennis
-
+Built for CS 370 by [Tutu](https://tutumtetwa.com) and Dennis.
+- **Tutu:** authentication and email verification, the waitlist, security hardening, deployment (Vercel + Neon), and the
+  booking integrity, time-zone and testing work above
+- **Dennis:** slot and appointment flows, the admin UI and calendar export
 
 ## License
 
