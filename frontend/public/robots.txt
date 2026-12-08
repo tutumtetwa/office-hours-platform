@@ -1,0 +1,7 @@
+User-agent: *
+Allow: /login
+Allow: /register
+Allow: /privacy
+Allow: /terms
+Disallow: /
+Sitemap: https://officehours-web.vercel.app/sitemap.xml
