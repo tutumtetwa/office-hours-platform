@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { PageHeader, Card, Spinner, FormInput, Alert, Modal } from '../components/UI';
-import api, { authAPI } from '../utils/api';
+import api, { authAPI, setAuthToken } from '../utils/api';
 import { useAuth } from '../context/AuthContext';
 
 const Settings = () => {
@@ -43,7 +43,7 @@ const Settings = () => {
       await api.put('/auth/profile', formData);
       setMessage({ type: 'success', text: 'Profile updated!' });
     } catch (e) {
-      setMessage({ type: 'error', text: 'Failed to update profile' });
+      setMessage({ type: 'error', text: e.response?.data?.error || 'Failed to update profile' });
     } finally {
       setSaving(false);
     }
@@ -57,7 +57,8 @@ const Settings = () => {
     }
     setSaving(true);
     try {
-      await api.put('/auth/password', { current_password: passwordData.current, new_password: passwordData.new_password });
+      const res = await api.put('/auth/password', { current_password: passwordData.current, new_password: passwordData.new_password });
+      if (res.data.token) setAuthToken(res.data.token);   // the old token stops working
       setMessage({ type: 'success', text: 'Password changed!' });
       setPasswordData({ current: '', new_password: '', confirm: '' });
     } catch (e) {

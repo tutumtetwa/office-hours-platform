@@ -9,7 +9,7 @@ types.setTypeParser(1082, val => val);
 const pool = new Pool({
   connectionString: process.env.DATABASE_URL,
   // Hosted Postgres (Neon) needs SSL; a local database does not
-  ssl: process.env.DATABASE_URL && !/\/\/([^@/]*@)?(localhost|127\.0\.0\.1)[:/]/.test(process.env.DATABASE_URL) ? { rejectUnauthorized: false } : false
+  ssl: process.env.DATABASE_URL && !/\/\/([^@/]*@)?(localhost|127\.0\.0\.1)[:/]/.test(process.env.DATABASE_URL) ? true : false
 });
 
 // Simple query wrapper
@@ -63,6 +63,19 @@ async function initializeDatabase() {
         ADD COLUMN IF NOT EXISTS email_booking_reminder INTEGER DEFAULT 1,
         ADD COLUMN IF NOT EXISTS email_cancellation INTEGER DEFAULT 1
     `);
+
+    // Raised on every password change; tokens signed with an older value stop working
+    await pool.query('ALTER TABLE users ADD COLUMN IF NOT EXISTS token_version INTEGER NOT NULL DEFAULT 0');
+
+    // Counters for the strict rate limits (utils/rateLimitStore.js)
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS rate_limits (
+        key VARCHAR(255) PRIMARY KEY,
+        hits INTEGER NOT NULL,
+        reset_at TIMESTAMPTZ NOT NULL
+      )
+    `);
+    await pool.query("DELETE FROM rate_limits WHERE reset_at < NOW()");
 
     // Add phone_number column if it doesn't exist (for existing databases)
     await pool.query(`

@@ -4,7 +4,8 @@ const { v4: uuidv4 } = require('uuid');
 // Log an action to the audit log
 async function logAction(userId, action, entityType, entityId, details, req = null) {
   try {
-    const ip = req?.headers?.['x-forwarded-for']?.split(',')[0]?.trim() || req?.ip || req?.connection?.remoteAddress || null;
+    // Callers pass the request or just req.ip. Never read X-Forwarded-For directly: clients can write to it
+    const ip = (typeof req === 'string' ? req : req?.ip) || null;
     const userAgent = req?.headers?.['user-agent'] || null;
 
     await pool.query(`

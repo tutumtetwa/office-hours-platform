@@ -2,8 +2,17 @@ const express = require('express');
 const { v4: uuidv4 } = require('uuid');
 const { pool } = require('../models/database');
 const { authenticateToken, authorize } = require('../middleware/auth');
+const { slotError } = require('../utils/time');
 
 const router = express.Router();
+
+// A zero or negative step would make the loop below run forever, and a far-away end date would fill the
+// database, so every number is bounded both when a pattern is saved and when it is used.
+const MAX_WEEKS = 52;
+const MAX_SLOTS_PER_RUN = 1000;
+const intBetween = (v, min, max) => Number.isInteger(Number(v)) && Number(v) >= min && Number(v) <= max;
+const bufferError = (v) => (intBetween(v, 0, 240) ? null : 'Buffer must be between 0 and 240 minutes');
+const dateError = (v) => (/^\d{4}-\d{2}-\d{2}$/.test(String(v)) && !Number.isNaN(Date.parse(v)) ? null : 'Date must look like 2026-01-31');
 
 // Split a time range into individual slots of slotDuration minutes, separated by bufferMins
 function splitTimeRange(startTime, endTime, slotDuration, bufferMins) {
@@ -33,14 +42,15 @@ async function generateSlotsForPattern(patternId, instructorId, weekAhead = 8) {
   if (patternResult.rows.length === 0) return 0;
 
   const p = patternResult.rows[0];
-  const slotDuration = p.slot_duration || 30;
-  const bufferMins = p.buffer_minutes || 0;
+  const slotDuration = Math.max(5, p.slot_duration || 30);
+  const bufferMins = Math.max(0, p.buffer_minutes || 0);
 
   const today = new Date();
   today.setHours(0, 0, 0, 0);
+  const weeksFromToday = (n) => new Date(today.getTime() + n * 7 * 24 * 60 * 60 * 1000);
   const endLimit = p.end_date
-    ? new Date(p.end_date)
-    : new Date(today.getTime() + weekAhead * 7 * 24 * 60 * 60 * 1000);
+    ? new Date(Math.min(new Date(p.end_date), weeksFromToday(MAX_WEEKS)))
+    : weeksFromToday(weekAhead);
   const startFrom = p.start_date
     ? new Date(Math.max(new Date(p.start_date), today))
     : today;
@@ -65,6 +75,7 @@ async function generateSlotsForPattern(patternId, instructorId, weekAhead = 8) {
           [instructorId, dateStr, ts.start]
         );
         if (exists.rows.length > 0) continue;
+        if (created >= MAX_SLOTS_PER_RUN) return created;
 
         await pool.query(
           `INSERT INTO availability_slots
@@ -104,6 +115,12 @@ router.post('/', authenticateToken, authorize('instructor', 'admin'), async (req
     if (day_of_week === undefined || !start_time || !end_time || !start_date) {
       return res.status(400).json({ error: 'Missing required fields: day_of_week, start_time, end_time, start_date' });
     }
+    const invalid = slotError({ date: start_date, start_time, end_time })
+      || (intBetween(day_of_week, 0, 6) ? null : 'Day must be between 0 (Sunday) and 6 (Saturday)')
+      || (intBetween(slot_duration || 30, 5, 480) ? null : 'Slot length must be between 5 and 480 minutes')
+      || bufferError(buffer_minutes || 0)
+      || (end_date ? dateError(end_date) : null);
+    if (invalid) return res.status(400).json({ error: invalid });
 
     const patternId = uuidv4();
 
@@ -134,7 +151,7 @@ router.post('/', authenticateToken, authorize('instructor', 'admin'), async (req
     res.status(201).json({ message: 'Pattern created', pattern_id: patternId, slots_created: slotsCreated });
   } catch (error) {
     console.error('Create pattern error:', error);
-    res.status(500).json({ error: 'Failed to create pattern: ' + error.message });
+    res.status(500).json({ error: 'Failed to create pattern' });
   }
 });
 
@@ -142,6 +159,8 @@ router.post('/', authenticateToken, authorize('instructor', 'admin'), async (req
 router.put('/:id', authenticateToken, authorize('instructor', 'admin'), async (req, res) => {
   try {
     const { location, meeting_type, buffer_minutes, end_date } = req.body;
+    const invalid = bufferError(buffer_minutes || 0) || (end_date ? dateError(end_date) : null);
+    if (invalid) return res.status(400).json({ error: invalid });
     await pool.query(
       'UPDATE recurring_patterns SET location = $1, meeting_type = $2, buffer_minutes = $3, end_date = $4 WHERE id = $5 AND instructor_id = $6',
       [location, meeting_type, buffer_minutes, end_date, req.params.id, req.user.userId]
@@ -177,11 +196,14 @@ router.delete('/:id', authenticateToken, authorize('instructor', 'admin'), async
 router.post('/:id/generate', authenticateToken, authorize('instructor', 'admin'), async (req, res) => {
   try {
     const { weeks_ahead = 8 } = req.body;
+    if (!intBetween(weeks_ahead, 1, MAX_WEEKS)) {
+      return res.status(400).json({ error: `Weeks ahead must be between 1 and ${MAX_WEEKS}` });
+    }
     const slotsCreated = await generateSlotsForPattern(req.params.id, req.user.userId, parseInt(weeks_ahead));
     res.json({ message: `Generated ${slotsCreated} new slots`, slots_created: slotsCreated });
   } catch (error) {
     console.error('Generate slots error:', error);
-    res.status(500).json({ error: 'Failed to generate slots: ' + error.message });
+    res.status(500).json({ error: 'Failed to generate slots' });
   }
 });
 

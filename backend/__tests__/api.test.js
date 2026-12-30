@@ -111,8 +111,8 @@ describe('booking', () => {
   });
 
   test('back-to-back appointments are not a conflict', async () => {
-    const a = await makeSlot(users.prof, dayOffset(5), '09:00', '09:30');
-    const b = await makeSlot(users.prof2, dayOffset(5), '09:30', '10:00');
+    const a = await makeSlot(users.prof, dayOffset(5), '11:00', '11:30');   // not a time the demo seeding also uses
+    const b = await makeSlot(users.prof2, dayOffset(5), '11:30', '12:00');
     expect((await api('post', '/api/appointments/book', users.stu4).send({ slot_id: a })).status).toBe(201);
     expect((await api('post', '/api/appointments/book', users.stu4).send({ slot_id: b })).status).toBe(201);
   });

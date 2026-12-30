@@ -8,6 +8,8 @@ const { sendWelcomeEmail } = require('./auth');
 
 const router = express.Router();
 
+const ROLES = ['student', 'instructor', 'admin'];
+
 // Helper to log actions
 async function logAction(userId, action, details = {}, req = null) {
   try {
@@ -18,7 +20,7 @@ async function logAction(userId, action, details = {}, req = null) {
         userId,
         action,
         JSON.stringify(details),
-        req?.ip || req?.headers?.['x-forwarded-for'] || 'unknown',
+        req?.ip || 'unknown',
         req?.headers?.['user-agent']?.substring(0, 200) || 'unknown'
       ]
     );
@@ -87,6 +89,9 @@ router.post('/users', authenticateToken, authorize('admin'), async (req, res) =>
     if (!email || !first_name || !last_name) {
       return res.status(400).json({ error: 'Email, first name, and last name are required' });
     }
+    if (role && !ROLES.includes(role)) {
+      return res.status(400).json({ error: 'Role must be student, instructor or admin' });
+    }
 
     const existing = await pool.query('SELECT id FROM users WHERE email = $1', [email.toLowerCase()]);
     if (existing.rows.length > 0) {
@@ -114,7 +119,7 @@ router.post('/users', authenticateToken, authorize('admin'), async (req, res) =>
     // Send welcome email with temp credentials
     await sendWelcomeEmail(email.toLowerCase(), first_name, tempPassword);
 
-    await logAction(req.user.id, 'USER_CREATED', { created_user_id: userId, email, role }, req);
+    await logAction(req.user.userId, 'USER_CREATED', { created_user_id: userId, email, role }, req);
 
     res.status(201).json({
       message: 'User created',
@@ -156,7 +161,7 @@ router.post('/users/:id/resend-invite', authenticateToken, authorize('admin'), a
     );
 
     await sendWelcomeEmail(user.email, user.first_name, tempPassword);
-    await logAction(req.user.id, 'USER_INVITE_RESENT', { target_user_id: user.id }, req);
+    await logAction(req.user.userId, 'USER_INVITE_RESENT', { target_user_id: user.id }, req);
 
     res.json({ message: 'Invite resent successfully', temp_password: tempPassword });
   } catch (error) {
@@ -185,11 +190,14 @@ router.get('/users/:id', authenticateToken, authorize('admin'), async (req, res)
 router.put('/users/:id', authenticateToken, authorize('admin'), async (req, res) => {
   try {
     const { first_name, last_name, role, department } = req.body;
+    if (!ROLES.includes(role)) {
+      return res.status(400).json({ error: 'Role must be student, instructor or admin' });
+    }
     await pool.query(
       'UPDATE users SET first_name = $1, last_name = $2, role = $3, department = $4, updated_at = NOW() WHERE id = $5',
       [first_name, last_name, role, department, req.params.id]
     );
-    await logAction(req.user.id, 'USER_UPDATED', { updated_user_id: req.params.id, first_name, last_name, role }, req);
+    await logAction(req.user.userId, 'USER_UPDATED', { updated_user_id: req.params.id, first_name, last_name, role }, req);
     res.json({ message: 'User updated' });
   } catch (error) {
     res.status(500).json({ error: 'Failed to update user' });
@@ -199,8 +207,11 @@ router.put('/users/:id', authenticateToken, authorize('admin'), async (req, res)
 // Deactivate user
 router.post('/users/:id/deactivate', authenticateToken, authorize('admin'), async (req, res) => {
   try {
-    await pool.query('UPDATE users SET is_active = 0, updated_at = NOW() WHERE id = $1', [req.params.id]);
-    await logAction(req.user.id, 'USER_DEACTIVATED', { deactivated_user_id: req.params.id }, req);
+    // email_verified = 1 and no pending tokens: otherwise finishing email or password setup would switch the account back on
+    await pool.query('UPDATE users SET is_active = 0, email_verified = 1, updated_at = NOW() WHERE id = $1', [req.params.id]);
+    await pool.query('DELETE FROM email_verifications WHERE user_id = $1', [req.params.id]);
+    await pool.query('DELETE FROM password_resets WHERE user_id = $1', [req.params.id]);
+    await logAction(req.user.userId, 'USER_DEACTIVATED', { deactivated_user_id: req.params.id }, req);
     res.json({ message: 'User deactivated' });
   } catch (error) {
     res.status(500).json({ error: 'Failed to deactivate user' });
@@ -211,7 +222,7 @@ router.post('/users/:id/deactivate', authenticateToken, authorize('admin'), asyn
 router.post('/users/:id/reactivate', authenticateToken, authorize('admin'), async (req, res) => {
   try {
     await pool.query('UPDATE users SET is_active = 1, updated_at = NOW() WHERE id = $1', [req.params.id]);
-    await logAction(req.user.id, 'USER_REACTIVATED', { reactivated_user_id: req.params.id }, req);
+    await logAction(req.user.userId, 'USER_REACTIVATED', { reactivated_user_id: req.params.id }, req);
     res.json({ message: 'User reactivated' });
   } catch (error) {
     res.status(500).json({ error: 'Failed to reactivate user' });
@@ -239,7 +250,7 @@ router.delete('/users/:id', authenticateToken, authorize('admin'), async (req, r
     res.json({ message: 'User deleted' });
   } catch (error) {
     console.error('Delete user error:', error);
-    res.status(500).json({ error: 'Failed to delete user: ' + error.message });
+    res.status(500).json({ error: 'Failed to delete user' });
   }
 });
 
