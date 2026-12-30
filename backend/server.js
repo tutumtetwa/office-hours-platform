@@ -3,6 +3,7 @@ const cors = require('cors');
 const helmet = require('helmet');
 const rateLimit = require('express-rate-limit');
 const { initializeDatabase } = require('./models/database');
+const { PgRateStore } = require('./utils/rateLimitStore');
 
 const app = express();
 const PORT = process.env.PORT || 3001;
@@ -35,24 +36,8 @@ const limiter = rateLimit({
 });
 app.use('/api/', limiter);
 
-// Stricter rate limits for auth endpoints
-const authLimiter = rateLimit({
-  windowMs: 15 * 60 * 1000,
-  max: process.env.NODE_ENV === 'test' ? 100000 : 20,
-  message: { error: 'Too many attempts. Please wait 15 minutes and try again.' }
-});
-app.use('/api/auth/login', authLimiter);
-app.use('/api/auth/register', authLimiter);
-app.use('/api/password-reset/request', authLimiter);
-app.use('/api/password-reset/send-code', authLimiter);
-app.use('/api/auth/resend-verification', authLimiter);
-app.use('/api/auth/verify-email', authLimiter);
-app.use('/api/auth/setup-password', authLimiter);
-app.use('/api/password-reset/verify-code', authLimiter);
-app.use('/api/password-reset/reset', authLimiter);
-
 // Body parser
-app.use(express.json({ limit: '10mb' }));
+app.use(express.json({ limit: '100kb' }));   // the largest real request is a 200-slot bulk create
 app.use(express.urlencoded({ extended: true }));
 
 // Health check
@@ -71,6 +56,31 @@ app.use((req, res, next) => {
   dbReady.then(() => next()).catch((err) => { dbReady = null; next(err); });
 });
 
+// Stricter limits for sign-in, passwords and codes. Counted in Postgres (so they hold across serverless
+// instances), which is why they sit after the database is ready.
+const strictLimit = (prefix, max, options = {}) => rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: process.env.NODE_ENV === 'test' ? Number(process.env.TEST_STRICT_LIMIT) || 100000 : max,
+  store: new PgRateStore(prefix),
+  message: { error: 'Too many attempts. Please wait 15 minutes and try again.' },
+  ...options
+});
+// Only failed tries count here, so a classroom sharing one IP address can still sign in
+app.use(['/api/auth/login', '/api/auth/password', '/api/auth/account'],
+  strictLimit('login', 20, { skipSuccessfulRequests: true }));
+app.use([
+  '/api/auth/register', '/api/auth/resend-verification', '/api/auth/verify-email', '/api/auth/setup-password',
+  '/api/password-reset'
+], strictLimit('auth', 40));
+// Per target, whatever the IP: limits emails sent to one address and guesses at one code
+const perTarget = (prefix, field, max) => strictLimit(prefix, max, {
+  keyGenerator: (req) => String(req.body?.[field] || req.ip).trim().toLowerCase()
+});
+app.use('/api/password-reset/request', perTarget('reset-email', 'email', 5));
+app.use('/api/password-reset/send-code', perTarget('reset-send', 'temp_token', 5));
+app.use('/api/auth/resend-verification', perTarget('verify-send', 'verification_token', 5));
+app.use('/api/auth/verify-email', perTarget('verify-try', 'verification_token', 10));
+
 // Routes
 app.use('/api/auth', require('./routes/auth'));
 app.use('/api/password-reset', require('./routes/passwordReset'));
@@ -83,6 +93,9 @@ app.use('/api/waitlist', require('./routes/waitlist'));
 
 // Error handler
 app.use((err, req, res, next) => {
+  if (err.status >= 400 && err.status < 500) {   // malformed or oversized body
+    return res.status(err.status).json({ error: err.status === 413 ? 'Request too large' : 'Bad request' });
+  }
   console.error('Server error:', err);
   res.status(500).json({ error: 'Internal server error' });
 });

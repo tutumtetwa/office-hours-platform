@@ -1,11 +1,12 @@
 const express = require('express');
 const bcrypt = require('bcryptjs');
-const jwt = require('jsonwebtoken');
 const { v4: uuidv4 } = require('uuid');
 const crypto = require('crypto');
 const { pool } = require('../models/database');
-const { authenticateToken } = require('../middleware/auth');
+const { authenticateToken, signToken } = require('../middleware/auth');
 const { logAction } = require('../utils/logger');
+const { h } = require('../utils/safe');
+const { isDemo, DEMO_ERROR } = require('../utils/demo');
 const { Resend } = require('resend');
 
 const router = express.Router();
@@ -13,13 +14,23 @@ const router = express.Router();
 const resend = process.env.RESEND_API_KEY ? new Resend(process.env.RESEND_API_KEY) : null;
 const APP_URL = process.env.APP_URL || 'https://officehourscs370.online';
 
+// Codes and temp passwords are only printed when developing locally, never into production logs
+const devLog = (text) => { if (process.env.NODE_ENV !== 'production') console.log(`[DEV MODE] ${text}`); };
+
+const EMAIL_RE = /^[^\s@<>"',;]+@[^\s@<>"',;]+\.[^\s@<>"',;]+$/;
+const isEmail = (v) => typeof v === 'string' && v.length <= 254 && EMAIL_RE.test(v);
+const isName = (v) => typeof v === 'string' && v.trim().length > 0 && v.length <= 100;
+
+// Compared against when an email is unknown, so a wrong email takes as long as a wrong password
+const DUMMY_HASH = '$2a$12$20BA6jP.JIAlMPZe1y1OnuBGoFudlCFR5FuXMe7pWYvkKtOdAP.DW';
+
 function generateCode() {
   return require('crypto').randomInt(100000, 1000000).toString();
 }
 
 async function sendVerificationEmail(email, firstName, code) {
   if (!resend) {
-    console.log(`[DEV MODE] Verification code for ${email}: ${code}`);
+    devLog(`Verification code for ${email}: ${code}`);
     return true;
   }
   try {
@@ -33,7 +44,7 @@ async function sendVerificationEmail(email, firstName, code) {
             <h1 style="margin: 0;">Verify Your Email</h1>
           </div>
           <div style="background: #f8f6f3; padding: 30px; border-radius: 0 0 12px 12px;">
-            <p>Hi ${firstName || 'there'},</p>
+            <p>Hi ${h(firstName || 'there')},</p>
             <p>Enter this code to verify your email address:</p>
             <div style="background: white; padding: 20px; text-align: center; margin: 20px 0; border-radius: 8px; border: 2px solid #c9a227;">
               <span style="font-size: 36px; font-weight: bold; letter-spacing: 10px; color: #1e3a5f;">${code}</span>
@@ -53,7 +64,7 @@ async function sendVerificationEmail(email, firstName, code) {
 
 async function sendVerifiedWelcomeEmail(email, firstName) {
   if (!resend) {
-    console.log(`[DEV MODE] Post-verification welcome email for ${email}`);
+    devLog(`Post-verification welcome email for ${email}`);
     return true;
   }
   try {
@@ -65,7 +76,7 @@ async function sendVerifiedWelcomeEmail(email, firstName) {
         <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto;">
           <div style="background: linear-gradient(135deg, #1e3a5f, #2d5a8a); color: white; padding: 30px; border-radius: 12px 12px 0 0; text-align: center;">
             <div style="font-size: 48px; margin-bottom: 10px;">🎓</div>
-            <h1 style="margin: 0; font-size: 24px;">You're All Set, ${firstName}!</h1>
+            <h1 style="margin: 0; font-size: 24px;">You're All Set, ${h(firstName)}!</h1>
           </div>
           <div style="background: #f8f6f3; padding: 30px; border-radius: 0 0 12px 12px;">
             <p style="font-size: 16px; color: #1e3a5f;">Your email has been verified and your account is now active.</p>
@@ -96,7 +107,7 @@ async function sendVerifiedWelcomeEmail(email, firstName) {
 
 async function sendWelcomeEmail(email, firstName, tempPassword) {
   if (!resend) {
-    console.log(`[DEV MODE] Welcome email for ${email}, temp password: ${tempPassword}`);
+    devLog(`Welcome email for ${email}, temp password: ${tempPassword}`);
     return true;
   }
   try {
@@ -110,10 +121,10 @@ async function sendWelcomeEmail(email, firstName, tempPassword) {
             <h1 style="margin: 0;">Welcome to Office Hours!</h1>
           </div>
           <div style="background: #f8f6f3; padding: 30px; border-radius: 0 0 12px 12px;">
-            <p>Hi ${firstName},</p>
+            <p>Hi ${h(firstName)},</p>
             <p>An account has been created for you on the Office Hours Booking Platform. Here are your temporary credentials:</p>
             <div style="background: white; border-radius: 8px; padding: 20px; margin: 20px 0; border-left: 4px solid #c9a227;">
-              <p><strong>Email:</strong> ${email}</p>
+              <p><strong>Email:</strong> ${h(email)}</p>
               <p><strong>Temporary Password:</strong> <code style="background: #f3f4f6; padding: 2px 8px; border-radius: 4px; font-size: 16px;">${tempPassword}</code></p>
             </div>
             <p>When you first log in, you will be required to set a new password and verify your email address.</p>
@@ -139,6 +150,9 @@ router.post('/register', async (req, res) => {
 
     if (!email || !password || !first_name || !last_name) {
       return res.status(400).json({ error: 'All fields are required' });
+    }
+    if (!isEmail(email) || !isName(first_name) || !isName(last_name) || typeof password !== 'string') {
+      return res.status(400).json({ error: 'Enter a valid email address and name' });
     }
 
     if (password.length < 8) {
@@ -207,7 +221,7 @@ router.post('/verify-email', async (req, res) => {
     }
 
     const result = await pool.query(
-      `SELECT ev.*, u.id as user_id, u.email, u.first_name, u.last_name, u.role, u.department
+      `SELECT ev.*, u.id as user_id, u.email, u.first_name, u.last_name, u.role, u.department, u.token_version
        FROM email_verifications ev
        JOIN users u ON ev.user_id = u.id
        WHERE ev.verification_token = $1 AND ev.code = $2 AND ev.expires_at > NOW()`,
@@ -232,11 +246,7 @@ router.post('/verify-email', async (req, res) => {
     // Send welcome email (non-blocking — don't fail verification if email fails)
     sendVerifiedWelcomeEmail(row.email, row.first_name).catch(() => {});
 
-    const token = jwt.sign(
-      { userId: row.user_id, email: row.email, role: row.role },
-      process.env.JWT_SECRET,
-      { expiresIn: process.env.JWT_EXPIRES_IN || '24h' }
-    );
+    const token = signToken({ ...row, id: row.user_id });
 
     res.json({
       message: 'Email verified successfully',
@@ -303,7 +313,7 @@ router.post('/setup-password', async (req, res) => {
       return res.status(400).json({ error: 'Setup token and new password are required' });
     }
 
-    if (new_password.length < 8) {
+    if (typeof new_password !== 'string' || new_password.length < 8) {
       return res.status(400).json({ error: 'Password must be at least 8 characters' });
     }
 
@@ -325,8 +335,8 @@ router.post('/setup-password', async (req, res) => {
     const salt = await bcrypt.genSalt(12);
     const passwordHash = await bcrypt.hash(new_password, salt);
 
-    await pool.query(
-      'UPDATE users SET password = $1, must_change_password = 0, updated_at = NOW() WHERE id = $2',
+    const updated = await pool.query(
+      'UPDATE users SET password = $1, must_change_password = 0, token_version = token_version + 1, updated_at = NOW() WHERE id = $2 RETURNING token_version',
       [passwordHash, row.user_id]
     );
 
@@ -361,11 +371,7 @@ router.post('/setup-password', async (req, res) => {
     }
 
     // Email already verified — issue JWT
-    const token = jwt.sign(
-      { userId: row.user_id, email: row.email, role: row.role },
-      process.env.JWT_SECRET,
-      { expiresIn: process.env.JWT_EXPIRES_IN || '24h' }
-    );
+    const token = signToken({ ...row, id: row.user_id, token_version: updated.rows[0].token_version });
 
     res.json({
       message: 'Password set successfully',
@@ -393,14 +399,18 @@ router.post('/login', async (req, res) => {
     if (!email || !password) {
       return res.status(400).json({ error: 'Email and password are required' });
     }
+    if (typeof email !== 'string' || typeof password !== 'string') {
+      return res.status(400).json({ error: 'Email and password must be text' });
+    }
 
     const result = await pool.query(
-      'SELECT id, email, password, first_name, last_name, role, department, is_active, email_verified, must_change_password FROM users WHERE email = $1',
+      'SELECT id, email, password, first_name, last_name, role, department, is_active, email_verified, must_change_password, token_version FROM users WHERE email = $1',
       [email.toLowerCase()]
     );
 
     if (result.rows.length === 0) {
-      await logAction(null, 'LOGIN_FAILED', 'user', null, { email, reason: 'User not found' }, req.ip);
+      await bcrypt.compare(password, DUMMY_HASH);
+      await logAction(null, 'LOGIN_FAILED', 'user', null, { email: email.slice(0, 254), reason: 'User not found' }, req.ip);
       return res.status(401).json({ error: 'Invalid email or password' });
     }
 
@@ -411,6 +421,25 @@ router.post('/login', async (req, res) => {
     if (!isValidPassword) {
       await logAction(user.id, 'LOGIN_FAILED', 'user', user.id, { reason: 'Invalid password' }, req.ip);
       return res.status(401).json({ error: 'Invalid email or password' });
+    }
+
+    // Admin-provisioned user: must set a new password first. Checked before email verification, because
+    // verifying signs the user in and would skip the forced change. (setup-password then verifies the email.)
+    if (user.must_change_password && user.is_active) {
+      // Create setup token in password_resets
+      const setupToken = crypto.randomBytes(32).toString('hex');
+      await pool.query('DELETE FROM password_resets WHERE user_id = $1', [user.id]);
+      await pool.query(
+        `INSERT INTO password_resets (id, user_id, temp_token, reset_token, expires_at, created_at)
+         VALUES ($1, $2, 'setup', $3, NOW() + INTERVAL '1 hour', NOW())`,
+        [uuidv4(), user.id, setupToken]
+      );
+
+      return res.json({
+        message: 'Password change required',
+        must_change_password: true,
+        setup_token: setupToken
+      });
     }
 
     // Check if email not verified (registered user who hasn't verified)
@@ -446,30 +475,8 @@ router.post('/login', async (req, res) => {
       return res.status(403).json({ error: 'Your account has been deactivated. Please contact admin@officehourscs370.online for assistance.' });
     }
 
-    // Check if must change password (admin-provisioned user)
-    if (user.must_change_password) {
-      // Create setup token in password_resets
-      const setupToken = crypto.randomBytes(32).toString('hex');
-      await pool.query('DELETE FROM password_resets WHERE user_id = $1', [user.id]);
-      await pool.query(
-        `INSERT INTO password_resets (id, user_id, temp_token, reset_token, expires_at, created_at)
-         VALUES ($1, $2, 'setup', $3, NOW() + INTERVAL '1 hour', NOW())`,
-        [uuidv4(), user.id, setupToken]
-      );
-
-      return res.json({
-        message: 'Password change required',
-        must_change_password: true,
-        setup_token: setupToken
-      });
-    }
-
     // Normal login
-    const token = jwt.sign(
-      { userId: user.id, email: user.email, role: user.role },
-      process.env.JWT_SECRET,
-      { expiresIn: process.env.JWT_EXPIRES_IN || '24h' }
-    );
+    const token = signToken(user);
 
     await pool.query('UPDATE users SET last_login = NOW() WHERE id = $1', [user.id]);
     await logAction(user.id, 'LOGIN_SUCCESS', 'user', user.id, {}, req.ip);
@@ -518,6 +525,10 @@ router.get('/me', authenticateToken, async (req, res) => {
 router.put('/profile', authenticateToken, async (req, res) => {
   try {
     const { first_name, last_name, department, email_booking_confirmation, email_booking_reminder, email_cancellation } = req.body;
+    if (isDemo(req.user.email)) return res.status(403).json({ error: DEMO_ERROR });
+    if ([first_name, last_name].some((n) => n !== undefined && n !== null && !isName(n))) {
+      return res.status(400).json({ error: 'Names must be 1 to 100 characters' });
+    }
 
     const result = await pool.query(
       `UPDATE users SET
@@ -553,12 +564,13 @@ router.put('/profile', authenticateToken, async (req, res) => {
 router.put('/password', authenticateToken, async (req, res) => {
   try {
     const { current_password, new_password } = req.body;
+    if (isDemo(req.user.email)) return res.status(403).json({ error: DEMO_ERROR });
 
     if (!current_password || !new_password) {
       return res.status(400).json({ error: 'Current and new password are required' });
     }
 
-    if (new_password.length < 8) {
+    if (typeof current_password !== 'string' || typeof new_password !== 'string' || new_password.length < 8) {
       return res.status(400).json({ error: 'New password must be at least 8 characters' });
     }
 
@@ -579,14 +591,15 @@ router.put('/password', authenticateToken, async (req, res) => {
     const salt = await bcrypt.genSalt(12);
     const newHash = await bcrypt.hash(new_password, salt);
 
-    await pool.query(
-      'UPDATE users SET password = $1, updated_at = NOW() WHERE id = $2',
+    const { rows } = await pool.query(
+      'UPDATE users SET password = $1, token_version = token_version + 1, updated_at = NOW() WHERE id = $2 RETURNING id, email, role, token_version',
       [newHash, req.user.userId]
     );
 
     await logAction(req.user.userId, 'PASSWORD_CHANGED', 'user', req.user.userId, {}, req.ip);
 
-    res.json({ message: 'Password changed successfully' });
+    // Every older token just stopped working, so hand this browser a new one
+    res.json({ message: 'Password changed successfully', token: signToken(rows[0]) });
   } catch (error) {
     console.error('Change password error:', error);
     res.status(500).json({ error: 'Failed to change password' });
@@ -608,13 +621,14 @@ router.post('/logout', authenticateToken, async (req, res) => {
 router.delete('/account', authenticateToken, async (req, res) => {
   try {
     const { password } = req.body;
-    if (!password) return res.status(400).json({ error: 'Password is required to delete your account' });
+    if (isDemo(req.user.email)) return res.status(403).json({ error: DEMO_ERROR });
+    if (typeof password !== 'string' || !password) return res.status(400).json({ error: 'Password is required to delete your account' });
 
     const result = await pool.query('SELECT password FROM users WHERE id = $1', [req.user.userId]);
     if (result.rows.length === 0) return res.status(404).json({ error: 'User not found' });
 
     const valid = await bcrypt.compare(password, result.rows[0].password);
-    if (!valid) return res.status(401).json({ error: 'Incorrect password' });
+    if (!valid) return res.status(400).json({ error: 'Incorrect password' });   // 401 would sign the browser out
 
     const id = req.user.userId;
     await pool.query('DELETE FROM notifications WHERE user_id = $1', [id]);
@@ -635,3 +649,4 @@ router.delete('/account', authenticateToken, async (req, res) => {
 
 module.exports = router;
 module.exports.sendWelcomeEmail = sendWelcomeEmail;
+module.exports.isEmail = isEmail;

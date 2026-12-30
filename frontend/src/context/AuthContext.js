@@ -121,7 +121,8 @@ export const AuthProvider = ({ children }) => {
 
   const updatePassword = useCallback(async (currentPassword, newPassword) => {
     try {
-      await authAPI.updatePassword(currentPassword, newPassword);
+      const response = await authAPI.updatePassword(currentPassword, newPassword);
+      if (response.data.token) setAuthToken(response.data.token);
       return { success: true };
     } catch (err) {
       const message = err.response?.data?.error || 'Password update failed';

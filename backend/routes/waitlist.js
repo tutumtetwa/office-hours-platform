@@ -4,6 +4,7 @@ const { pool } = require('../models/database');
 const { authenticateToken, authorize } = require('../middleware/auth');
 const emailService = require('../utils/emailService');
 const { isPast } = require('../utils/time');
+const { isDemo, maskEmail } = require('../utils/demo');
 
 const router = express.Router();
 
@@ -202,7 +203,7 @@ router.get('/slot/:slotId', authenticateToken, async (req, res) => {
     }
     
     res.json({ 
-      waitlist: result.rows,
+      waitlist: isDemo(req.user.email) ? result.rows.map(r => ({ ...r, email: maskEmail(r.email) })) : result.rows,
       total_waiting: result.rows.length
     });
   } catch (error) {

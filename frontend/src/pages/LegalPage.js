@@ -17,7 +17,7 @@ const PRIVACY = (
     <h2 style={h2}>Where it's stored</h2>
     <p>The app runs on Vercel and the database on Neon (PostgreSQL), both in the United States. Emails go through our email provider only to deliver them. Your sign-in token sits in your browser's session storage and is cleared when you close the tab; your light or dark theme choice is saved in local storage.</p>
     <h2 style={h2}>Your choices</h2>
-    <p>You can update your profile and cancel bookings at any time. To delete your account and its data, ask an administrator or open an issue on the project's GitHub page.</p>
+    <p>You can update your profile and cancel bookings at any time. You can delete your account and its data in Settings.</p>
     <h2 style={h2}>Contact</h2>
     <p>This is a student project. Questions: <a href="https://github.com/tutumtetwa/office-hours-platform/issues">open an issue on GitHub</a>.</p>
   </>

@@ -4,7 +4,7 @@ A full-stack web application for scheduling academic office hours appointments b
 
 🌐 **Live at [officehours-web.vercel.app](https://officehours-web.vercel.app)**, no installation required.
 
-![Node.js](https://img.shields.io/badge/Node.js-18+-green)
+![Node.js](https://img.shields.io/badge/Node.js-20+-green)
 ![React](https://img.shields.io/badge/React-18-blue)
 ![PostgreSQL](https://img.shields.io/badge/PostgreSQL-15-blue)
 ![Deployed](https://img.shields.io/badge/deployed-Vercel-black)
@@ -77,6 +77,10 @@ Or register your own account.
   (default `America/Chicago`).
 - **No HTML injection in emails.** Names, topics and cancellation reasons are user input; they are HTML-escaped before they
   are placed into any email.
+- **Sessions that can be ended.** Every request checks the account, so deactivating a user or changing their role works right
+  away, and changing a password signs out older sessions.
+- **Rate limits that work on serverless.** Each instance has its own memory, so the limits on sign-in and codes are counted
+  in PostgreSQL instead.
 - **Validated input:** slot times (end after start), bulk creation capped at 200 slots, duplicate slots and duplicate
   waitlist entries blocked by unique indexes, and internal errors never echoed to the client.
 
@@ -86,15 +90,16 @@ Or register your own account.
 createdb officehours_test          # once, needs a local PostgreSQL
 cd backend && npm install && npm test
 ```
-18 tests run against a real PostgreSQL database (CI starts one for every push): booking races, overlap rules,
-cancellation and re-booking, waitlist notifications, authorization, slot validation, time zones and email escaping.
+39 tests run against a real PostgreSQL database (CI starts one for every push): booking races, overlap rules,
+cancellation and re-booking, waitlist notifications, authorization, slot validation, time zones, email escaping,
+sessions, password reset and rate limits.
 
 ## Technology Stack
 
 | Layer | Technology |
 |-------|-----------|
 | Frontend | React 18, React Router 6, Axios, date-fns, Lucide React |
-| Backend | Node.js 18+, Express.js 4 |
+| Backend | Node.js 20+, Express.js 4 |
 | Database | PostgreSQL 15 |
 | Auth | JWT, bcryptjs |
 | Email | Resend |
@@ -154,7 +159,7 @@ office-hours-platform/
 Only needed if you want to run a local copy for development.
 
 ### Prerequisites
-- Node.js 18+
+- Node.js 20+
 - PostgreSQL 15+
 
 ### Setup

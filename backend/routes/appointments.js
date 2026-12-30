@@ -4,6 +4,7 @@ const { pool } = require('../models/database');
 const { authenticateToken, authorize } = require('../middleware/auth');
 const { Resend } = require('resend');
 const { h } = require('../utils/safe');
+const { isDemo, maskEmail } = require('../utils/demo');
 const { isPast } = require('../utils/time');
 
 const router = express.Router();
@@ -13,6 +14,7 @@ const resend = process.env.RESEND_API_KEY ? new Resend(process.env.RESEND_API_KE
 
 // Helper to send email
 async function sendEmail(to, subject, html) {
+  if (isDemo(to)) return true;
   if (!resend) {
     console.log('[DEV MODE] Email to:', to, 'Subject:', subject);
     return true;
@@ -35,7 +37,7 @@ async function sendEmail(to, subject, html) {
 // Helper to log actions
 async function logAction(userId, action, details = {}, req = null) {
   try {
-    const ip = req?.headers?.['x-forwarded-for']?.split(',')[0]?.trim() || req?.ip || 'unknown';
+    const ip = req?.ip || 'unknown';
     await pool.query(
       'INSERT INTO audit_logs (id, user_id, action, details, ip_address, created_at) VALUES ($1, $2, $3, $4, $5, NOW())',
       [uuidv4(), userId, action, JSON.stringify(details), ip]
@@ -68,6 +70,7 @@ router.get('/my-appointments', authenticateToken, async (req, res) => {
       ORDER BY a.date DESC, a.start_time DESC
     `, [req.user.userId]);
     
+    const hideEmails = isDemo(req.user.email);   // demo logins are public
     const appointments = result.rows.map(a => ({
       id: a.id, 
       date: a.date, 
@@ -82,7 +85,7 @@ router.get('/my-appointments', authenticateToken, async (req, res) => {
       cancelled_at: a.cancelled_at,
       cancellation_reason: a.cancellation_reason,
       instructor: { id: a.instructor_id, first_name: a.instructor_first_name, last_name: a.instructor_last_name, email: a.instructor_email, department: a.instructor_department },
-      student: { id: a.student_id, first_name: a.student_first_name, last_name: a.student_last_name, email: a.student_email },
+      student: { id: a.student_id, first_name: a.student_first_name, last_name: a.student_last_name, email: hideEmails && a.student_id !== req.user.userId ? maskEmail(a.student_email) : a.student_email },
       is_instructor: a.instructor_id === req.user.userId
     }));
     
@@ -198,7 +201,7 @@ router.post('/book', authenticateToken, authorize('student', 'admin'), async (re
       slot.instructor_id,
       'new_booking',
       'New Appointment Booked',
-      `${h(student.first_name)} ${h(student.last_name)} booked an appointment with you on ${formattedDate} at ${slot.start_time}.`
+      `${student.first_name} ${student.last_name} booked an appointment with you on ${formattedDate} at ${slot.start_time}.`
     );
     
     // Notify student (in-app)
@@ -206,7 +209,7 @@ router.post('/book', authenticateToken, authorize('student', 'admin'), async (re
       req.user.userId,
       'booking_confirmed',
       'Booking Confirmed',
-      `Your appointment with ${h(slot.first_name)} ${h(slot.last_name)} on ${formattedDate} at ${slot.start_time} has been confirmed.`
+      `Your appointment with ${slot.first_name} ${slot.last_name} on ${formattedDate} at ${slot.start_time} has been confirmed.`
     );
     
     // EMAIL: Send confirmation to student
@@ -307,7 +310,7 @@ router.post('/:id/cancel', authenticateToken, async (req, res) => {
         apt.instructor_id,
         'booking_cancelled',
         'Appointment Cancelled',
-        `${h(apt.student_first_name)} ${h(apt.student_last_name)} cancelled their appointment on ${formattedDate} at ${apt.start_time}.`
+        `${apt.student_first_name} ${apt.student_last_name} cancelled their appointment on ${formattedDate} at ${apt.start_time}.`
       );
       
       // EMAIL to instructor
@@ -336,7 +339,7 @@ router.post('/:id/cancel', authenticateToken, async (req, res) => {
         apt.student_id,
         'booking_cancelled',
         'Appointment Cancelled',
-        `${h(apt.instructor_first_name)} ${h(apt.instructor_last_name)} cancelled your appointment on ${formattedDate} at ${apt.start_time}.`
+        `${apt.instructor_first_name} ${apt.instructor_last_name} cancelled your appointment on ${formattedDate} at ${apt.start_time}.`
       );
       
       // EMAIL to student
